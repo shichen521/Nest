@@ -14,14 +14,15 @@ def create_mock_organization(login="test-org", num_related_projects=1):
     org.login = login
     org.url = f"https://github.com/{login}"
 
-    org.related_projects = mock.Mock()
-    org.related_projects.count.return_value = num_related_projects
-
-    if num_related_projects == 1:
+    related_projects = []
+    for _ in range(num_related_projects):
         related_project = mock.Mock()
         related_project.repositories = mock.Mock()
         related_project.repositories.add = mock.Mock()
-        org.related_projects.first.return_value = related_project
+        related_projects.append(related_project)
+
+    org.related_projects = mock.Mock()
+    org.related_projects.prefetch_related.return_value = related_projects
 
     return org
 
@@ -168,6 +169,12 @@ class TestGithubUpdateRelatedOrganizations:
             self.mock_gh.get_organization.assert_any_call(org.login)
         assert self.mock_sync_repository.call_count == scenario.expected_sync_calls
 
+        for org, num_repos in zip(orgs, scenario.num_repos_per_org, strict=True):
+            org.related_projects.prefetch_related.assert_called_once_with(None)
+            related_projects = org.related_projects.prefetch_related.return_value
+            assert len(related_projects) == 1
+            assert related_projects[0].repositories.add.call_count == num_repos
+
     def test_handle_with_specific_organization(self):
         """Test command execution with a specific organization."""
         org = create_mock_organization("test-org")
@@ -188,6 +195,10 @@ class TestGithubUpdateRelatedOrganizations:
         self.mock_gh.get_organization.assert_called_with("test-org")
         assert self.mock_sync_repository.call_count == 2
 
+        org.related_projects.prefetch_related.assert_called_once_with(None)
+        related_project = org.related_projects.prefetch_related.return_value[0]
+        assert related_project.repositories.add.call_count == 2
+
     def test_handle_no_organizations_found(self, mock_logger):
         """Test command execution when no organizations are found."""
         self._setup_organizations_mock([], exists=False)
@@ -202,9 +213,10 @@ class TestGithubUpdateRelatedOrganizations:
         assert not self.mock_gh.get_organization.called
         assert not self.mock_sync_repository.called
 
-    def test_handle_invalid_related_projects(self, mock_logger):
+    @pytest.mark.parametrize("num_related_projects", [0, 2])
+    def test_handle_invalid_related_projects(self, mock_logger, num_related_projects):
         """Test handling of organization with invalid number of related projects."""
-        org = create_mock_organization("test-org", num_related_projects=0)
+        org = create_mock_organization("test-org", num_related_projects=num_related_projects)
         self._setup_organizations_mock([org])
 
         with mock.patch("builtins.print"):
@@ -213,11 +225,13 @@ class TestGithubUpdateRelatedOrganizations:
         self.mock_unregister_indexes.assert_called_once()
         self.mock_register_indexes.assert_called_once()
 
+        related_projects = org.related_projects.prefetch_related.return_value
+        org.related_projects.prefetch_related.assert_called_once_with(None)
         mock_logger.error.assert_called_once_with(
             "Couldn't identify related project for external organization %s. "
             "The related projects: %s.",
             org,
-            org.related_projects,
+            related_projects,
         )
         assert not self.mock_gh.get_organization.called
         assert not self.mock_sync_repository.called
@@ -241,3 +255,6 @@ class TestGithubUpdateRelatedOrganizations:
             "Error syncing repository %s", "https://github.com/test-org/repo-0"
         )
         assert self.mock_sync_repository.call_count == 1
+
+        related_project = org.related_projects.prefetch_related.return_value[0]
+        related_project.repositories.add.assert_not_called()

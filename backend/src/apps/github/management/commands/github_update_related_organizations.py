@@ -55,15 +55,17 @@ class Command(BaseCommand):
                 prefix = f"{idx + 1} of {organizations_count}"
                 self.stdout.write(f"{prefix:<10} {organization.url}\n")
 
-                if organization.related_projects.count() != 1:
+                related_projects = list(organization.related_projects.prefetch_related(None)[:2])
+                if len(related_projects) != 1:
                     logger.error(
                         "Couldn't identify related project for external organization %s. "
                         "The related projects: %s.",
                         organization,
-                        organization.related_projects,
+                        related_projects,
                     )
                     continue
 
+                project = related_projects[0]
                 gh_organization = gh.get_organization(organization.login)
                 gh_repositories = gh_organization.get_repos(
                     type="public",
@@ -80,7 +82,7 @@ class Command(BaseCommand):
 
                     try:
                         _, repository = sync_repository(gh_repository)
-                        organization.related_projects.first().repositories.add(repository)
+                        project.repositories.add(repository)
                     except Exception:
                         logger.exception("Error syncing repository %s", repository_url)
                         continue
